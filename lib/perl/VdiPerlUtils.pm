@@ -5,9 +5,11 @@ use Exporter;
 use File::Copy;
 use File::Basename;
 use DBI;
+use DBI qw(:sql_types);
 use JSON qw( );
+use DbiBatchExecutor;
 our @ISA = 'Exporter';
-our @EXPORT = qw(validationError getRefGenome getMetadata getDbh getOrgAbbrev $VALIDATION_ERROR_CODE);
+our @EXPORT = qw(validationError getRefGenome getRefGenomeGeneIds getMetadata writeUdIdsToTempTable getDbh getOrgAbbrev $VALIDATION_ERROR_CODE writeInferredOrganisms);
 
 our $VALIDATION_ERROR_CODE = 99;
 
@@ -52,6 +54,26 @@ sub getRefGenome {
   return $orgNameForFiles;
 }
 
+sub  getRefGenomeGeneIds {
+  my ($dbh, $orgNameForFiles) = @_;
+
+  my $orgAbbrev = getOrgAbbrev($dbh, $orgNameForFiles);
+
+  my $sql = "select source_id from webready.geneattributes_p where org_abbrev = ?";
+
+  print STDERR "execute query to find gene ids for $orgNameForFiles\n";
+  my $sh = $dbh->prepare($sql);
+  $sh->execute($orgAbbrev);
+
+  my $geneIds = {};
+  while (my ($sourceId) = $sh->fetchrow_array()) {
+    $geneIds->{$sourceId} = 1;
+  }
+  $sh->finish();
+  
+  return $geneIds;
+}
+
 sub getOrgAbbrev {
   my ($dbh, $orgNameForFiles) = @_;
 
@@ -70,6 +92,38 @@ sub validationError {
 
   print STDOUT "$msg\n";
   exit($VALIDATION_ERROR_CODE);
+}
+
+
+sub writeUdIdsToTempTable {
+  my ($dbh, $allUdIds, $tblName, $idColName) = @_;
+
+  my $autocommit = $dbh->{AutoCommit};
+  $dbh->{AutoCommit} = 0; # required for batch executor
+
+  print STDERR "Writing IDs to temp table $tblName\n";
+  # use postgres's TEMP TABLE feature so no cleanup will be needed
+  $dbh->do("CREATE TEMP TABLE $tblName ($idColName TEXT)");
+  my $tmpSth = $dbh->prepare("INSERT INTO $tblName VALUES (?)");
+  my $tmpBatchExecutor = new DbiBatchExecutor(100, 1000);
+  my @tmpIdArray;
+  foreach my $udId (@$allUdIds) {
+    push(@tmpIdArray, $udId);
+    $tmpBatchExecutor->periodicallyExecuteBatch($dbh, $tmpSth, 0, [SQL_VARCHAR], \@tmpIdArray);
+  }
+  $tmpBatchExecutor->periodicallyExecuteBatch($dbh, $tmpSth, 1, [SQL_VARCHAR], \@tmpIdArray);
+
+  $dbh->{AutoCommit} = $autocommit;
+
+  print STDERR "Done writing to $tblName\n";
+}
+
+sub writeInferredOrganisms {
+  my ($dbh, $schema, $userDatasetId, $inferredOrgAbbrevs) = @_;
+
+  print STDERR "Writing to $schema.ud_IdInferredOrganisms\n";
+  my $sth = $dbh->prepare("INSERT INTO $schema.ud_IdInferredOrganisms (user_dataset_id, org_abbrev) VALUES (?, ?)");
+  $sth->execute($userDatasetId, $_) for @$inferredOrgAbbrevs;
 }
 
 1;
