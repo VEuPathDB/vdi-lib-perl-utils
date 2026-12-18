@@ -106,7 +106,7 @@ sub writeUdIdsToTempTable {
 
   print STDERR "Writing IDs to temp table $tblName\n";
   # use postgres's TEMP TABLE feature so no cleanup will be needed
-  $dbh->do("CREATE TABLE $tblName ($idColName TEXT)");
+  $dbh->do("CREATE TEMP TABLE $tblName ($idColName TEXT)");
   $dbh->do("CREATE index ${tblName}_id_ix on $tblName ($idColName)");
   $dbh->do("CREATE index ${tblName}_lc_id_ix on $tblName (lower($idColName))");
   my $tmpSth = $dbh->prepare("INSERT INTO $tblName VALUES (?)");
