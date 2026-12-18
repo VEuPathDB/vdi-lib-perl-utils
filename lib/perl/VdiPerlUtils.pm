@@ -8,6 +8,8 @@ use DBI;
 use DBI qw(:sql_types);
 use JSON qw( );
 use DbiBatchExecutor;
+use Data::Dumper;
+
 our @ISA = 'Exporter';
 our @EXPORT = qw(validationError getRefGenome getRefGenomeGeneIds getMetadata writeUdIdsToTempTable getDbh getOrgAbbrev $VALIDATION_ERROR_CODE writeInferredOrganisms);
 
@@ -96,26 +98,35 @@ sub validationError {
 
 
 sub writeUdIdsToTempTable {
-  my ($dbh, $allUdIds, $tblName, $idColName) = @_;
+  my ($dbh, $allUdIds, $tblName, $idColName, $distinctFlag) = @_;
 
+  my $start = time;
   my $autocommit = $dbh->{AutoCommit};
   $dbh->{AutoCommit} = 0; # required for batch executor
 
   print STDERR "Writing IDs to temp table $tblName\n";
   # use postgres's TEMP TABLE feature so no cleanup will be needed
-  $dbh->do("CREATE TEMP TABLE $tblName ($idColName TEXT)");
+  $dbh->do("CREATE TABLE $tblName ($idColName TEXT)");
+  $dbh->do("CREATE index ${tblName}_id_ix on $tblName ($idColName)");
+  $dbh->do("CREATE index ${tblName}_lc_id_ix on $tblName (lower($idColName))");
   my $tmpSth = $dbh->prepare("INSERT INTO $tblName VALUES (?)");
   my $tmpBatchExecutor = new DbiBatchExecutor(100, 1000);
   my @tmpIdArray;
+
+  my %seen;
   foreach my $udId (@$allUdIds) {
+    next if $distinctFlag && $seen{lc($udId)};
+    $seen{lc($udId)} = 1;
     push(@tmpIdArray, $udId);
     $tmpBatchExecutor->periodicallyExecuteBatch($dbh, $tmpSth, 0, [SQL_VARCHAR], \@tmpIdArray);
   }
   $tmpBatchExecutor->periodicallyExecuteBatch($dbh, $tmpSth, 1, [SQL_VARCHAR], \@tmpIdArray);
 
-  $dbh->{AutoCommit} = $autocommit;
+  $dbh->do("ANALYZE $tblName");
 
-  print STDERR "Done writing to $tblName\n";
+  $dbh->{AutoCommit} = $autocommit;
+  my $dur = time - $start;
+  print STDERR "Done writing to $tblName ($dur seconds)\n";
 }
 
 sub writeInferredOrganisms {
